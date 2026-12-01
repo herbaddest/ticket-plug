@@ -23,3 +23,12 @@
 .account-order{display:flex;justify-content:space-between;align-items:center;gap:24px;padding:24px 0;border-bottom:1px solid #d9dee2}
 .account-order h2{font-size:1.5rem;margin:8px 0}.account-order p{color:#68726f}.account-status{font-size:11px;letter-spacing:.08em;color:#176b48;font-weight:700}
 @media(max-width:640px){.account-order{align-items:flex-start;flex-direction:column}.account-page{padding-top:32px}}
+
+/* Keep grid children from expanding the page beyond the phone viewport. */
+.booking-main,.selection-aside,.seat-map,.checkout-form,.checkout-summary{min-width:0}
+@media(max-width:640px){
+  .booking-layout,.checkout-grid,.detail-body{grid-template-columns:minmax(0,1fr)}
+  .booking-intro{align-items:flex-start}
+  .booking-intro>div:first-child{min-width:0}
+  .map-tabs{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
+}
