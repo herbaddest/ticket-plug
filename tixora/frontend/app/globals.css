@@ -9,3 +9,17 @@
 .preview-strip{background:#e1e9dc;color:#385543;font-size:9px;font-weight:700;letter-spacing:.11em;text-align:center;padding:7px 12px;position:relative}.site-header:has(.preview-strip){margin-bottom:26px}
 /* Streamlined discovery and booking */
 .hero-simple{min-height:590px}.events-section{padding:70px 0 80px}.home-event-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}.home-event-grid .event-card-image{height:235px}.home-event-grid .card-title-row h3{font-size:29px}.home-categories{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:36px}.home-categories>span{font-size:9px;letter-spacing:.13em;font-weight:700;color:#708075;margin-right:10px}.home-categories a{border:1px solid #b6c5b9;display:inline-flex;align-items:center;gap:20px;padding:10px 12px;font-size:11px;font-weight:700}.quick-find{display:flex;align-items:end;gap:12px;margin-bottom:22px}.quick-find label{display:block;flex:1;font-size:10px;letter-spacing:.08em;font-weight:700;color:#617267}.quick-find select{display:block;width:100%;height:48px;margin-top:8px;border:1px solid #ced8ce;background:#fafbf8;color:#101820;padding:0 12px;font-size:12px;letter-spacing:0}.quick-find .find-button{margin:0;flex:1;min-height:48px}.section-browser{border-top:1px solid #cdd7cd;margin-top:24px}.section-browser>summary{list-style:none;display:flex;justify-content:space-between;align-items:center;padding:19px 0;font-weight:700;font-size:13px;cursor:pointer}.section-browser>summary::-webkit-details-marker{display:none}.section-browser[open]>summary svg{transform:rotate(180deg)}.section-browser .section-title{margin-top:4px}.selection-sticky{scroll-margin-top:16px}@media(max-width:900px){.home-event-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:640px){.hero-simple{min-height:600px}.home-event-grid{grid-template-columns:1fr}.quick-find{flex-direction:column;align-items:stretch}.quick-find .find-button{flex:auto}.home-categories{gap:8px}.home-categories>span{width:100%}}
+
+/* Customer account */
+.account-page{padding-top:48px;padding-bottom:100px;min-height:65vh;max-width:960px}
+.account-page h1{font-size:clamp(2.5rem,5vw,4.5rem);line-height:1.05;margin:26px 0 18px}
+.account-page>p{color:#68726f;line-height:1.6;max-width:680px}
+.account-form{display:flex;flex-direction:column;gap:12px;max-width:440px;margin:32px 0}
+.account-form label{font-size:13px;font-weight:700}
+.account-form input{border:1px solid #ccd3d0;background:white;padding:15px;font:inherit;border-radius:0}
+.account-form button{justify-content:center}
+.account-bar{display:flex;align-items:center;justify-content:space-between;gap:20px;border-bottom:1px solid #d9dee2;padding:12px 0}
+.account-orders{border-top:1px solid #d9dee2;margin-top:35px}
+.account-order{display:flex;justify-content:space-between;align-items:center;gap:24px;padding:24px 0;border-bottom:1px solid #d9dee2}
+.account-order h2{font-size:1.5rem;margin:8px 0}.account-order p{color:#68726f}.account-status{font-size:11px;letter-spacing:.08em;color:#176b48;font-weight:700}
+@media(max-width:640px){.account-order{align-items:flex-start;flex-direction:column}.account-page{padding-top:32px}}

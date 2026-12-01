@@ -1,7 +1,7 @@
 import hashlib,hmac,json,secrets,time,io,asyncio,os
 from collections import defaultdict,deque
 from contextlib import asynccontextmanager
-from datetime import timezone
+from datetime import timezone,timedelta
 from fastapi import FastAPI,Depends,HTTPException,Request,Response,Header,BackgroundTasks
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select,func,update
@@ -13,7 +13,8 @@ from .schemas import *
 from .booking import hold,expire,authorized,finalize,fail_pending,utcnow,aware
 from .security import admin_session,require_admin
 from . import paystack
-from .mail import send_confirmation
+from .mail import send_confirmation,send_login_link
+from .customer_auth import current_customer,require_customer,check_origin,token_hash
 
 @asynccontextmanager
 async def lifespan(app:FastAPI):
@@ -99,7 +100,7 @@ def best(slug:str,quantity:int=2,category_id:int|None=None,db:Session=Depends(ge
 def reserve(body:HoldIn,request:Request,db:Session=Depends(get_db)):
     limit(request,'hold',30)
     try:
-        b,token=hold(db,body.event_id,body.seat_ids);db.commit();return {'reference':b.reference,'access_token':token,'expires_at':aware(b.expires_at).isoformat()}
+        b,token=hold(db,body.event_id,body.seat_ids);user=current_customer(request,db);b.user_id=user.id if user else None;db.commit();return {'reference':b.reference,'access_token':token,'expires_at':aware(b.expires_at).isoformat()}
     except HTTPException:db.rollback();raise
     except Exception:
         db.rollback();raise HTTPException(409,'Could not reserve those seats. Please try again.')
@@ -108,13 +109,13 @@ def booking_json(db,b):
     items=db.execute(select(BookingItem,Seat,Section).join(Seat,BookingItem.seat_id==Seat.id).join(Section,Seat.section_id==Section.id).where(BookingItem.booking_id==b.id)).all()
     return {'reference':b.reference,'status':b.status,'expires_at':aware(b.expires_at).isoformat(),'total':b.total,'event_title':event.title,'seats':[{'section':sec.name,'row':seat.row,'number':seat.number,'price':item.price} for item,seat,sec in items]}
 @app.get('/api/bookings/{reference}')
-def booking(reference:str,x_booking_token:str|None=Header(default=None),db:Session=Depends(get_db)):
-    b=authorized(db,reference,x_booking_token);expire(db);db.commit();return booking_json(db,b)
+def booking(reference:str,request:Request,x_booking_token:str|None=Header(default=None),db:Session=Depends(get_db)):
+    b=authorized(db,reference,x_booking_token,request);expire(db);db.commit();return booking_json(db,b)
 @app.post('/api/bookings/{reference}/pay')
 def pay(reference:str,body:CustomerIn,request:Request,x_booking_token:str|None=Header(default=None),db:Session=Depends(get_db)):
     limit(request,'checkout',10)
     if not paystack.configured():raise HTTPException(503,'Paystack is not configured yet. No payment has been taken.')
-    b=authorized(db,reference,x_booking_token)
+    b=authorized(db,reference,x_booking_token,request)
     b=db.scalar(select(Booking).where(Booking.id==b.id).with_for_update())
     if b.status!='pending' or aware(b.expires_at)<=utcnow():raise HTTPException(409,'Seat hold expired. Please select seats again.')
     existing=db.scalar(select(Payment).where(Payment.booking_id==b.id))
@@ -147,7 +148,7 @@ async def webhook(request:Request,background:BackgroundTasks,db:Session=Depends(
     return {'ok':True}
 @app.post('/api/bookings/{reference}/verify')
 def verify(reference:str,request:Request,background:BackgroundTasks,x_booking_token:str|None=Header(default=None),db:Session=Depends(get_db)):
-    limit(request,'verify',20);b=authorized(db,reference,x_booking_token)
+    limit(request,'verify',20);b=authorized(db,reference,x_booking_token,request)
     if b.status=='paid':return {'status':'paid'}
     if not db.scalar(select(Payment).where(Payment.booking_id==b.id)):raise HTTPException(409,'Payment not initialized')
     verified=paystack.request('GET','/transaction/verify/'+reference)
@@ -158,15 +159,15 @@ def verify(reference:str,request:Request,background:BackgroundTasks,x_booking_to
     if created and b.email:background.add_task(send_confirmation,b.reference,b.email,db.get(Event,b.event_id).title)
     return {'status':b.status}
 @app.get('/api/bookings/{reference}/tickets')
-def tickets(reference:str,x_booking_token:str|None=Header(default=None),db:Session=Depends(get_db)):
-    b=authorized(db,reference,x_booking_token)
+def tickets(reference:str,request:Request,x_booking_token:str|None=Header(default=None),db:Session=Depends(get_db)):
+    b=authorized(db,reference,x_booking_token,request)
     if b.status!='paid':raise HTTPException(409,'Payment is not confirmed')
     rows=db.execute(select(Ticket,BookingItem,Seat,Section).join(BookingItem,Ticket.booking_item_id==BookingItem.id).join(Seat,Seat.id==BookingItem.seat_id).join(Section,Section.id==Seat.section_id).where(BookingItem.booking_id==b.id)).all()
     e=db.get(Event,b.event_id);v=db.get(Venue,e.venue_id)
     return {'booking':booking_json(db,b),'customer':b.customer_name,'date':aware(e.starts_at).isoformat(),'venue':v.name,'tickets':[{'reference':t.reference,'qr_token':t.qr_token,'status':t.status,'section':s.name,'row':seat.row,'number':seat.number} for t,item,seat,s in rows]}
 @app.get('/api/bookings/{reference}/pdf')
-def pdf(reference:str,x_booking_token:str|None=Header(default=None),db:Session=Depends(get_db)):
-    data=tickets(reference,x_booking_token,db)
+def pdf(reference:str,request:Request,x_booking_token:str|None=Header(default=None),db:Session=Depends(get_db)):
+    data=tickets(reference,request,x_booking_token,db)
     import qrcode
     from reportlab.pdfgen import canvas
     from reportlab.lib.utils import ImageReader
@@ -176,6 +177,64 @@ def pdf(reference:str,x_booking_token:str|None=Header(default=None),db:Session=D
         for y,text in [(680,'Customer: '+str(data['customer'])),(655,'Venue: '+data['venue'][:65]),(630,'Date: '+data['date']),(605,f"{t['section']} / Row {t['row']} / Seat {t['number']}"),(580,'Ticket: '+t['reference'])]:p.drawString(42,y,text)
         img=qrcode.make(t['qr_token']);p.drawImage(ImageReader(img.get_image()),42,315,200,200);p.drawString(42,280,'Present this QR code at the venue. Keep it private.');p.showPage()
     p.save();out.seek(0);return StreamingResponse(out,media_type='application/pdf',headers={'Content-Disposition':f'attachment; filename="{reference}.pdf"','Cache-Control':'no-store'})
+@app.post('/api/account/request-link')
+def request_login_link(body:CustomerEmailIn,request:Request,db:Session=Depends(get_db)):
+    check_origin(request);limit(request,'customer-link',5)
+    if not settings.smtp_host or not settings.smtp_from:raise HTTPException(503,'Sign-in email is not configured yet. Guest checkout remains available.')
+    token=secrets.token_urlsafe(32)
+    link=CustomerLoginLink(email=body.email,token_hash=token_hash(token),expires_at=utcnow()+timedelta(minutes=15))
+    db.add(link);db.commit()
+    try:send_login_link(body.email,token)
+    except Exception:
+        db.delete(link);db.commit()
+        raise HTTPException(503,'Could not send the sign-in email. Please try again later.')
+    return {'ok':True}
+
+@app.post('/api/account/confirm')
+def confirm_login(body:LoginTokenIn,request:Request,response:Response,db:Session=Depends(get_db)):
+    check_origin(request);limit(request,'customer-confirm',10)
+    # The conditional update makes links single-use even under concurrent requests.
+    result=db.execute(update(CustomerLoginLink).where(CustomerLoginLink.token_hash==token_hash(body.token),CustomerLoginLink.used_at.is_(None),CustomerLoginLink.expires_at>utcnow()).values(used_at=utcnow()).returning(CustomerLoginLink.email)).first()
+    if not result:raise HTTPException(400,'This sign-in link is invalid, expired or already used.')
+    email=result[0];user=db.scalar(select(User).where(User.email==email))
+    if user and user.role!='customer':raise HTTPException(403,'This email cannot be used for a customer account.')
+    if not user:
+        user=User(email=email,name='',role='customer');db.add(user);db.flush()
+    session_token=secrets.token_urlsafe(32)
+    db.add(CustomerSession(user_id=user.id,token_hash=token_hash(session_token),expires_at=utcnow()+timedelta(days=30)));db.commit()
+    response.set_cookie('tixora_customer',session_token,httponly=True,secure=settings.environment=='production',samesite='lax',max_age=30*24*3600,path='/')
+    return {'email':user.email}
+
+@app.get('/api/account/me')
+def account_me(request:Request,db:Session=Depends(get_db)):
+    user=require_customer(request,db);return {'email':user.email}
+
+@app.post('/api/account/logout')
+def customer_logout(request:Request,response:Response,db:Session=Depends(get_db)):
+    check_origin(request)
+    token=request.cookies.get('tixora_customer','')
+    if token and len(token)<=200:
+        session=db.scalar(select(CustomerSession).where(CustomerSession.token_hash==token_hash(token)))
+        if session:db.delete(session);db.commit()
+    response.delete_cookie('tixora_customer',path='/');return {'ok':True}
+
+@app.get('/api/account/bookings')
+def account_bookings(request:Request,db:Session=Depends(get_db)):
+    user=require_customer(request,db);expire(db);db.commit()
+    bookings=db.scalars(select(Booking).where(Booking.user_id==user.id).order_by(Booking.created_at.desc()).limit(100)).all()
+    return [booking_json(db,b) for b in bookings]
+
+@app.post('/api/account/bookings/{reference}/claim')
+def claim_booking(reference:str,request:Request,x_booking_token:str|None=Header(default=None),db:Session=Depends(get_db)):
+    check_origin(request);limit(request,'customer-claim',20);user=require_customer(request,db)
+    # A valid booking-specific guest credential is required: email matching alone never claims a booking.
+    b=authorized(db,reference,x_booking_token)
+    result=db.execute(update(Booking).where(Booking.id==b.id,Booking.user_id.is_(None)).values(user_id=user.id))
+    if result.rowcount!=1:
+        db.refresh(b)
+        if b.user_id!=user.id:raise HTTPException(409,'This booking is already linked to another account')
+    db.commit();return {'ok':True}
+
 @app.post('/api/admin/login')
 def login(body:LoginIn,request:Request,response:Response):
     limit(request,'admin-login',5)

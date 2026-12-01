@@ -35,9 +35,14 @@ def hold(db:Session,event_id:int,ids:list[int]):
         db.add(BookingItem(booking_id=b.id,seat_id=seat.id,category_id=cat.id,price=cat.price));db.add(SeatReservation(booking_id=b.id,seat_id=seat.id,expires_at=expires,active=True))
     db.flush();return b,token
 
-def authorized(db:Session,reference:str,token:str|None):
+def authorized(db:Session,reference:str,token:str|None,request=None):
     b=db.scalar(select(Booking).where(Booking.reference==reference))
-    if not b or not token:raise HTTPException(404,'Booking not found')
+    if not b:raise HTTPException(404,'Booking not found')
+    if request and b.user_id:
+        from .customer_auth import current_customer
+        user=current_customer(request,db)
+        if user and user.id==b.user_id:return b
+    if not token:raise HTTPException(404,'Booking not found')
     from .security import email_token_valid
     if not secrets.compare_digest(b.access_hash,hashlib.sha256(token.encode()).hexdigest()) and not email_token_valid(reference,token):raise HTTPException(404,'Booking not found')
     return b

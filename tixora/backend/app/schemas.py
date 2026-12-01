@@ -52,3 +52,15 @@ class SectionIn(BaseModel):
     category_id:int
     rows:int=Field(ge=1,le=26)
     seats_per_row:int=Field(ge=1,le=100)
+
+class CustomerEmailIn(BaseModel):
+    email:str=Field(min_length=3,max_length=254)
+    @field_validator('email')
+    @classmethod
+    def valid_email(cls,v):
+        v=v.strip().lower()
+        if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',v):raise ValueError('Enter a valid email')
+        return v
+
+class LoginTokenIn(BaseModel):
+    token:str=Field(min_length=20,max_length=100)

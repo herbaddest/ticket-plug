@@ -92,3 +92,64 @@ def test_expiry_endpoint_is_protected(monkeypatch):
         assert c.get('/api/internal/expire').status_code==401
         assert c.get('/api/internal/expire',headers={'Authorization':'Bearer wrong'}).status_code==401
         assert c.get('/api/internal/expire',headers={'Authorization':'Bearer test-scheduler-secret'}).status_code==200
+
+def test_customer_signin_booking_ownership_and_logout(monkeypatch):
+    from app.config import settings
+    from app import main
+    sent=[]
+    monkeypatch.setattr(settings,'smtp_host','smtp.example')
+    monkeypatch.setattr(settings,'smtp_from','hello@example.com')
+    monkeypatch.setattr(main,'send_login_link',lambda email,token:sent.append((email,token)))
+    with TestClient(app) as c, TestClient(app) as other:
+        # Create a guest hold first; email alone cannot claim it.
+        best=c.get('/api/events/bayern-munich-vs-ajax/best?quantity=1').json()
+        guest=c.post('/api/bookings/hold',json={'event_id':1,'seat_ids':[best['seats'][0]['id']]}).json()
+        assert c.post('/api/account/request-link',json={'email':'Person@Example.com'}).status_code==200
+        assert sent[-1][0]=='person@example.com'
+        token=sent[-1][1]
+        assert c.post('/api/account/confirm',json={'token':token}).status_code==200
+        assert c.post('/api/account/confirm',json={'token':token}).status_code==400
+        assert c.get('/api/account/me').json()['email']=='person@example.com'
+        assert c.get('/api/account/bookings').json()==[]
+        assert c.post('/api/account/bookings/'+guest['reference']+'/claim').status_code==404
+        assert c.post('/api/account/bookings/'+guest['reference']+'/claim',headers={'X-Booking-Token':guest['access_token']}).status_code==200
+        assert c.get('/api/bookings/'+guest['reference']).status_code==200
+        assert len(c.get('/api/account/bookings').json())==1
+        assert other.get('/api/bookings/'+guest['reference']).status_code==404
+        assert other.get('/api/account/bookings').status_code==401
+        # New holds are attached only to the signed-in account.
+        best=c.get('/api/events/bayern-munich-vs-ajax/best?quantity=1').json()
+        owned=c.post('/api/bookings/hold',json={'event_id':1,'seat_ids':[best['seats'][0]['id']]}).json()
+        assert c.get('/api/bookings/'+owned['reference']).status_code==200
+        assert len(c.get('/api/account/bookings').json())==2
+        assert c.post('/api/account/logout').status_code==200
+        assert c.get('/api/account/me').status_code==401
+        assert c.get('/api/bookings/'+owned['reference']).status_code==404
+        assert c.get('/api/bookings/'+owned['reference'],headers={'X-Booking-Token':owned['access_token']}).status_code==200
+
+def test_customer_links_expire_and_require_smtp(monkeypatch):
+    from app.config import settings
+    from app import main
+    from app.models import CustomerLoginLink
+    monkeypatch.setattr(settings,'smtp_host','')
+    with TestClient(app) as c:
+        assert c.post('/api/account/request-link',json={'email':'test@example.com'}).status_code==503
+        monkeypatch.setattr(settings,'smtp_host','smtp.example')
+        monkeypatch.setattr(settings,'smtp_from','hello@example.com')
+        sent=[];monkeypatch.setattr(main,'send_login_link',lambda email,token:sent.append(token))
+        assert c.post('/api/account/request-link',json={'email':'expire@example.com'}).status_code==200
+        with SessionLocal.begin() as db:
+            link=db.scalar(select(CustomerLoginLink).where(CustomerLoginLink.email=='expire@example.com'))
+            link.expires_at=utcnow()-timedelta(seconds=1)
+        assert c.post('/api/account/confirm',json={'token':sent[0]}).status_code==400
+        assert c.post('/api/account/request-link',json={'email':'test@example.com'},headers={'Origin':'https://evil.example'}).status_code==403
+
+def test_database_pool_options():
+    from app.database import engine_options
+    import pytest
+    sqlite=engine_options('sqlite:///./test.db','session')
+    assert sqlite['connect_args']['check_same_thread'] is False
+    transaction=engine_options('postgresql+psycopg://user:password@host:6543/postgres','transaction')
+    assert transaction['connect_args']['prepare_threshold'] is None
+    assert transaction['pool_size']==1 and transaction['max_overflow']==0
+    with pytest.raises(ValueError):engine_options('sqlite:///./test.db','transaction')
